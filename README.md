@@ -119,3 +119,11 @@ Same demo data with a tighter budget of 80 runs:
 ![Demo page with a tight budget of 40 runs](screenshot-budget40.png)
 
 The pass rates in these screenshots are made-up demo data. They show how the allocator works, not results for any real benchmark.
+
+## Screenshots
+
+![Demo page before allocating, with demo data loaded](screenshots/before-allocate.png)
+
+![Demo page after clicking Allocate, showing the Neyman plan and variance comparison](screenshots/after-allocate.png)
+
+Screenshots show the bundled demo data only.
