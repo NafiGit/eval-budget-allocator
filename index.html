@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eval-budget-allocator</title>
+<style>
+  :root { color-scheme: dark; --bg:#0e0f12; --panel:#17191e; --line:#2a2d35; --text:#e8e6e1; --dim:#9a978f; --gold:#d4af37; --bad:#ff8a80; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { color:var(--gold); margin:0 0 4px; font-size:1.6rem; }
+  h2 { color:var(--gold); font-size:1.1rem; margin:28px 0 8px; }
+  p, .dim { color:var(--dim); }
+  label { display:block; margin:12px 0 4px; }
+  textarea, input { width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:10px; font:14px ui-monospace, monospace; }
+  textarea:focus, input:focus, button:focus-visible { outline:2px solid var(--gold); outline-offset:1px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  .row > div { flex:1 1 160px; }
+  button { margin-top:16px; background:var(--gold); color:#111; border:0; border-radius:6px; padding:11px 28px; font-weight:600; cursor:pointer; }
+  #error { color:var(--bad); min-height:1.5em; margin:10px 0 0; }
+  .cards { display:flex; gap:12px; flex-wrap:wrap; }
+  .card { flex:1 1 180px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .card b { display:block; font-size:1.3rem; font-variant-numeric:tabular-nums; }
+  .card.gold { border-color:var(--gold); }
+  .card.gold b { color:var(--gold); }
+  .scroll { overflow-x:auto; margin-top:16px; }
+  table { width:100%; border-collapse:collapse; font:14px ui-monospace, monospace; }
+  th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--gold); font-weight:600; }
+  @media (max-width:560px) {
+    table { font-size:11px; }
+    th, td { padding:5px 3px; }
+    th { white-space:normal; }
+    td:first-child { white-space:normal; overflow-wrap:anywhere; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>eval-budget-allocator</h1>
+  <p>You can afford a fixed number of repeat runs. Spend more of them on the items whose outcome is uncertain.</p>
+
+  <label for="items">Items, one <code>item,pass_rate</code> per line. <strong>The prefilled lines are made-up demo data.</strong></label>
+  <textarea id="items" rows="11" spellcheck="false">demo-arithmetic,0.98
+demo-date-parsing,0.95
+demo-json-output,0.90
+demo-code-fix,0.55
+demo-multi-hop-qa,0.50
+demo-tool-choice,0.70
+demo-long-context,0.35
+demo-refusal-check,0.99
+demo-sql-query,0.80
+demo-proof-step,0.10</textarea>
+
+  <div class="row">
+    <div><label for="budget">Total runs (budget)</label><input id="budget" type="number" min="1" step="1" value="200"></div>
+    <div><label for="min">Minimum per item</label><input id="min" type="number" min="1" step="1" value="1"></div>
+  </div>
+  <button id="go" type="button">Allocate</button>
+  <p id="error" role="alert"></p>
+
+  <section id="results" hidden>
+    <h2>Estimated variance of the benchmark mean</h2>
+    <div class="cards">
+      <div class="card">Uniform<b id="vu"></b></div>
+      <div class="card">Neyman<b id="vn"></b></div>
+      <div class="card gold">Variance reduction<b id="red"></b></div>
+    </div>
+    <p id="note"></p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>item</th><th>pass_rate</th><th>std</th><th>uniform<wbr>_runs</th><th>neyman<wbr>_runs</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <p>These figures are only as good as your pass-rate guesses. Score each item as its own average over its runs, then average the items. Do not pool all runs together.</p>
+</main>
+
+<script id="core">
+// Same math as eval_allocator.py. No DOM access in this block, so the tests can run it under node.
+const MAX_BUDGET = 1000000000;
+
+function parseItems(text) {
+  const items = [], seen = new Set();
+  text.split(/\r?\n/).forEach((raw, index) => {
+    const line = raw.trim(), where = "line " + (index + 1) + ": ";
+    if (!line || /^item\s*,\s*pass_rate$/i.test(line)) return;
+    const comma = line.lastIndexOf(",");
+    if (comma < 0) throw new Error(where + "expected item,pass_rate");
+    const name = line.slice(0, comma).trim(), value = line.slice(comma + 1).trim();
+    if (!name) throw new Error(where + "empty item name");
+    if (seen.has(name)) throw new Error(where + "duplicate item " + name);
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i.test(value)) throw new Error(where + "pass_rate '" + value + "' is not a number");
+    const p = Number(value);
+    if (!(p >= 0 && p <= 1)) throw new Error(where + "pass_rate " + value + " is outside 0..1");
+    seen.add(name);
+    items.push({ item: name, pass_rate: p, variance: p * (1 - p) });
+  });
+  if (!items.length) throw new Error("no items: add at least one item,pass_rate line");
+  return items;
+}
+
+function checkBudget(n, budget, min) {
+  if (!Number.isInteger(budget)) throw new Error("budget must be a whole number");
+  if (!Number.isInteger(min) || min < 1) throw new Error("min per item must be a whole number, at least 1");
+  if (budget > MAX_BUDGET) throw new Error("budget must be at most " + MAX_BUDGET);
+  if (budget < min * n) throw new Error("budget " + budget + " is below min-per-item x items = " + min + " x " + n + " = " + min * n);
+}
+
+function uniformAllocation(n, budget) {
+  const base = Math.floor(budget / n), extra = budget % n;
+  return Array.from({ length: n }, (_, i) => base + (i < extra ? 1 : 0));
+}
+
+function neymanAllocation(variances, budget, min) {
+  checkBudget(variances.length, budget, min);
+  const stds = variances.map(Math.sqrt), positive = stds.filter(s => s > 0);
+  if (!positive.length) return uniformAllocation(variances.length, budget);
+  const runsAt = scale => stds.map(s => {
+    const x = (scale * s) * (scale * s);
+    const n = x >= (budget + 1) * (budget + 1) ? budget + 1 : Math.ceil(Math.sqrt(x + 0.25) - 0.5);
+    return Math.max(min, n);
+  });
+  const total = runs => runs.reduce((a, b) => a + b, 0);
+  let low = 0, high = (budget + 1) / positive.reduce((a, b) => Math.min(a, b));
+  for (let k = 0; k < 2000; k++) {
+    const mid = (low + high) / 2;
+    if (mid <= low || mid >= high) break;
+    if (total(runsAt(mid)) <= budget) low = mid; else high = mid;
+  }
+  const runs = runsAt(low);
+  const gain = i => variances[i] / (runs[i] * (runs[i] + 1));
+  for (let left = budget - total(runs); left > 0; left--) {
+    let best = 0;
+    for (let i = 1; i < runs.length; i++) if (gain(i) > gain(best)) best = i;
+    runs[best]++;
+  }
+  return runs;
+}
+
+function meanVariance(variances, runs) {
+  return variances.reduce((sum, v, i) => sum + v / runs[i], 0) / (variances.length * variances.length);
+}
+
+function plan(items, budget, min) {
+  checkBudget(items.length, budget, min);
+  const variances = items.map(it => it.variance);
+  const uniform = uniformAllocation(items.length, budget);
+  const neyman = neymanAllocation(variances, budget, min);
+  const vu = meanVariance(variances, uniform), vn = meanVariance(variances, neyman);
+  return {
+    items: items.map((it, i) => ({ item: it.item, pass_rate: it.pass_rate, std: Math.sqrt(it.variance), uniform_runs: uniform[i], neyman_runs: neyman[i] })),
+    summary: { variance_uniform: vu, variance_neyman: vn, percent_reduction: vu > 0 ? 100 * (vu - vn) / vu : 0 }
+  };
+}
+</script>
+
+<script id="ui">
+const $ = id => document.getElementById(id);
+
+function allocate() {
+  $("error").textContent = "";
+  let result;
+  try {
+    const whole = id => $(id).value.trim() === "" ? NaN : Number($(id).value);
+    result = plan(parseItems($("items").value), whole("budget"), whole("min"));
+  } catch (err) {
+    $("error").textContent = err.message;
+    $("results").hidden = true;  // never leave stale numbers next to an error
+    return;
+  }
+  const s = result.summary;
+  $("vu").textContent = s.variance_uniform.toPrecision(4);
+  $("vn").textContent = s.variance_neyman.toPrecision(4);
+  $("red").textContent = s.percent_reduction.toFixed(2) + "%";
+  $("note").textContent = s.variance_uniform === 0 ? "Every item has zero estimated variance, so there is nothing to optimise." : "";
+  $("rows").replaceChildren(...result.items.map(row => {
+    const tr = document.createElement("tr");
+    for (const value of [row.item, row.pass_rate.toFixed(4), row.std.toFixed(4), row.uniform_runs, row.neyman_runs]) {
+      const td = document.createElement("td");
+      td.textContent = value;
+      tr.appendChild(td);
+    }
+    return tr;
+  }));
+  $("results").hidden = false;
+}
+
+$("go").addEventListener("click", allocate);
+allocate();
+</script>
+</body>
+</html>
