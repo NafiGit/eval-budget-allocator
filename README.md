@@ -109,3 +109,13 @@ The browser tool with its built-in demo data (made-up pass rates, not a real ben
 Same demo data with a tighter budget of 80 runs:
 
 ![Browser tool after clicking Allocate with an 80 run budget](screenshots/after-80.png)
+
+## Screenshots
+
+![Demo page before allocating](screenshot-before.png)
+
+![Demo page after allocating 200 runs, showing the Neyman plan and a 14.97% estimated variance reduction on the labelled demo data](screenshot-after.png)
+
+![Demo page with a tight budget of 40 runs](screenshot-budget40.png)
+
+The pass rates in these screenshots are made-up demo data. They show how the allocator works, not results for any real benchmark.
