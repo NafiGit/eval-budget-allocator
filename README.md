@@ -99,3 +99,13 @@ The page before allocating. The pass rates are demo data.
 After clicking Allocate. Neyman runs go to the uncertain items and the estimated variance of the mean falls.
 
 ![Eval budget allocator after allocating, showing uniform and Neyman runs per item and a 14.97 percent variance reduction on demo data](shots/02-after-allocate.png)
+
+## Screenshots
+
+The browser tool with its built-in demo data (made-up pass rates, not a real benchmark). Budget 200 runs:
+
+![Browser tool after clicking Allocate with a 200 run budget, showing uniform and Neyman variance cards and a per item table](screenshots/after.png)
+
+Same demo data with a tighter budget of 80 runs:
+
+![Browser tool after clicking Allocate with an 80 run budget](screenshots/after-80.png)
