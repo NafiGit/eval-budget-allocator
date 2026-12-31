@@ -1,0 +1,11 @@
+item,pass_rate
+demo-arithmetic,0.98
+demo-date-parsing,0.95
+demo-json-output,0.90
+demo-code-fix,0.55
+demo-multi-hop-qa,0.50
+demo-tool-choice,0.70
+demo-long-context,0.35
+demo-refusal-check,0.99
+demo-sql-query,0.80
+demo-proof-step,0.10
